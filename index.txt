@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Kamera Live Presensi</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      display: flex;
+      justify-content: center;
+    }
+    .panel {
+      width: 100%;
+      max-width: 480px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 14px;
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .top h1 { margin: 0; font-size: 15px; font-weight: 700; }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #78350f;
+      color: #fde68a;
+    }
+    .badge.ok { background: #065f46; color: #a7f3d0; }
+    .badge.err { background: #7f1d1d; color: #fecaca; }
+    .box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #020617;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #475569;
+    }
+    video, img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .mirror { transform: scaleX(-1); }
+    .hidden { display: none !important; }
+    .guide {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .oval {
+      width: 145px;
+      height: 190px;
+      border-radius: 50%;
+      border: 2px dashed rgba(52, 211, 153, 0.8);
+      box-shadow: 0 0 0 999px rgba(2, 6, 23, 0.28);
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    button {
+      width: 100%;
+      border: 0;
+      border-radius: 10px;
+      padding: 11px 12px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #fff;
+      background: #2563eb;
+      cursor: pointer;
+    }
+    button.slate { background: #334155; }
+    button.green { background: #059669; }
+    button.amber { background: #d97706; }
+    button:disabled { background: #475569; cursor: not-allowed; }
+    .msg {
+      margin-top: 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="top">
+      <h1>Kamera Live Presensi</h1>
+      <span id="badge" class="badge">Memulai...</span>
+    </div>
+
+    <div class="box">
+      <video id="video" class="mirror" autoplay playsinline muted></video>
+      <img id="preview" class="hidden" alt="Pratinjau Foto" />
+      <canvas id="canvas" class="hidden"></canvas>
+      <div id="guide" class="guide hidden"><div class="oval"></div></div>
+    </div>
+
+    <div id="row-live" class="row">
+      <button type="button" id="btn-snap" disabled>Ambil Foto</button>
+      <button type="button" id="btn-flip" class="slate">Ganti Kamera</button>
+    </div>
+
+    <div id="row-after" class="row hidden">
+      <button type="button" id="btn-retake" class="amber">Foto Ulang</button>
+      <button type="button" id="btn-send" class="green">Gunakan Foto</button>
+    </div>
+
+    <div id="msg" class="msg">Menghubungkan ke kamera perangkat...</div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+      let stream = null;
+      let facing = 'user';
+      let photoBase64 = '';
+
+      const params = new URLSearchParams(window.location.search);
+      const meta = {
+        nama: params.get('nama') || 'Guru SMAN 1 Pabuaran',
+        nip: params.get('nip') || '-',
+        jenis: params.get('jenis') || 'Masuk',
+        gps: params.get('gps') || 'Tidak terdeteksi'
+      };
+
+      const el = (id) => document.getElementById(id);
+      const video = el('video');
+      const preview = el('preview');
+      const canvas = el('canvas');
+      const badge = el('badge');
+      const guide = el('guide');
+      const msg = el('msg');
+      const btnSnap = el('btn-snap');
+      const rowLive = el('row-live');
+      const rowAfter = el('row-after');
+
+      function stopStream() {
+        if (stream) {
+          stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+          stream = null;
+        }
+        video.srcObject = null;
+      }
+
+      async function startCamera(mode) {
+        if (mode) facing = mode;
+        stopStream();
+        photoBase64 = '';
+
+        preview.classList.add('hidden');
+        rowAfter.classList.add('hidden');
+        rowLive.classList.remove('hidden');
+        btnSnap.disabled = true;
+        guide.classList.add('hidden');
+        badge.textContent = 'Menghubungkan...';
+        badge.className = 'badge';
+        msg.textContent = 'Meminta akses kamera...';
+
+        const attempts = [
+          { video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+          { video: { facingMode: { ideal: facing } }, audio: false },
+          { video: true, audio: false }
+        ];
+
+        let lastErr = null;
+        for (const cfg of attempts) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(cfg);
+            video.srcObject = stream;
+            video.classList.toggle('mirror', facing === 'user');
+            video.classList.remove('hidden');
+            await video.play().catch(() => {});
+
+            guide.classList.remove('hidden');
+            btnSnap.disabled = false;
+            badge.textContent = 'Live Aktif';
+            badge.className = 'badge ok';
+            msg.textContent = 'Posisikan wajah di dalam bingkai lalu tekan Ambil Foto.';
+            return;
+          } catch (err) {
+            lastErr = err;
+            if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) break;
+          }
+        }
+
+        const code = lastErr && lastErr.name ? lastErr.name : 'Error';
+        badge.textContent = 'Perlu Izin';
+        badge.className = 'badge err';
+        msg.textContent = 'Kamera gagal dibuka (' + code + '). Izinkan akses kamera pada ikon setelan situs di browser lalu muat ulang.';
+      }
+
+      function capture() {
+        if (!stream || !video.videoWidth || !video.videoHeight) return;
+
+        const w = 640;
+        const h = Math.max(240, Math.round((video.videoHeight / video.videoWidth) * w));
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+
+        ctx.save();
+        if (facing === 'user') {
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(video, 0, 0, w, h);
+        ctx.restore();
+
+        const waktu = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB';
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(0, h - 72, w, 72);
+        ctx.fillStyle = '#10b981';
+        ctx.fillRect(0, h - 72, 6, 72);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText(`${meta.nama} (${meta.nip}) - ${meta.jenis}`, 14, h - 47);
+        ctx.fillStyle = '#fde68a';
+        ctx.font = 'bold 12px monospace';
+        ctx.fillText(waktu, 14, h - 27);
+        ctx.fillStyle = '#93c5fd';
+        ctx.font = '12px monospace';
+        ctx.fillText(`GPS: ${meta.gps}`, 14, h - 9);
+
+        photoBase64 = canvas.toDataURL('image/jpeg', 0.72);
+        preview.src = photoBase64;
+        preview.classList.remove('hidden');
+        video.classList.add('hidden');
+        guide.classList.add('hidden');
+        rowLive.classList.add('hidden');
+        rowAfter.classList.remove('hidden');
+        badge.textContent = 'Foto Siap';
+        badge.className = 'badge ok';
+        msg.textContent = 'Tekan Gunakan Foto untuk mengirim ke halaman presensi.';
+      }
+
+      function sendPhoto() {
+        if (!photoBase64) return;
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage({ type: 'FOTO_KAMERA_GITHUB', photoBase64: photoBase64 }, '*');
+        }
+        stopStream();
+        window.close();
+      }
+
+      btnSnap.addEventListener('click', capture);
+      el('btn-flip').addEventListener('click', () => startCamera(facing === 'user' ? 'environment' : 'user'));
+      el('btn-retake').addEventListener('click', () => startCamera(facing));
+      el('btn-send').addEventListener('click', sendPhoto);
+      window.addEventListener('beforeunload', stopStream);
+
+      startCamera('user');
+    })();
+  </script>
+</body>
+</html>
