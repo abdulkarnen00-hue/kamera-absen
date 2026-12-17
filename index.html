@@ -5,6 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Kamera Live Presensi</title>
   <style>
+    // Ganti dengan URL /exec hasil deploy Code.gs Anda
+const GAS_API_URL = 'https://script.google.com/macros/s/https://script.google.com/macros/s/AKfycbzeHCoyWqPDagc0saZ1Hfh29dkz0k0DmcNykiX7grF4doegCGrN1EPHIaf1_JKjqzpadA/exec';
+
+async function callGAS(action, data = {}) {
+  const res = await fetch(GAS_API_URL, {
+    method: 'POST',
+    // Wajib text/plain agar browser tidak mengirim preflight OPTIONS yang ditolak GAS
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(Object.assign({ action }, data))
+  });
+  if (!res.ok) throw new Error('HTTP Error ' + res.status);
+  return await res.json();
+}
+    
     * { box-sizing: border-box; }
     body {
       margin: 0;
